@@ -256,6 +256,41 @@ fn deadzone(value: f64, threshold: f64) -> f64 {
     if value.abs() < threshold { 0.0 } else { value }
 }
 
+/// ディスプレイの範囲。座標はメインディスプレイの左上を原点とするグローバル座標(y は下向き)。
+pub struct Rect {
+    /// 左上の座標 (x, y)
+    pub origin: [i32; 2],
+    /// 幅と高さ(どちらも 1 以上)
+    pub size: [i32; 2],
+}
+
+impl Rect {
+    /// `point` に最も近い、この範囲内の点。
+    fn clamp(&self, point: [i32; 2]) -> [i32; 2] {
+        [0, 1].map(|i| point[i].clamp(self.origin[i], self.origin[i] + self.size[i] - 1))
+    }
+}
+
+/// ポインタを `from` から `delta` 動かすときに、実際に送る移動量。
+/// enigo は今の位置に足しただけの点を送り、macOS は画面の外の点もそのまま保つので、押した分を戻すまでポインタが帰ってこない。
+/// そのため行き先がどのディスプレイにも無ければ、最も近いディスプレイの端で止める。
+pub fn keep_on_display(from: [i32; 2], delta: [i32; 2], displays: &[Rect]) -> [i32; 2] {
+    let to = [from[0] + delta[0], from[1] + delta[1]];
+    if displays.iter().any(|display| display.clamp(to) == to) {
+        return delta;
+    }
+    displays
+        .iter()
+        .min_by_key(|display| {
+            let [x, y] = display.clamp(from);
+            i64::from(x - from[0]).pow(2) + i64::from(y - from[1]).pow(2)
+        })
+        .map_or(delta, |display| {
+            let [x, y] = display.clamp(to);
+            [x - from[0], y - from[1]]
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -574,5 +609,61 @@ mod tests {
         let mut motion = Motion::default();
         Tracker::default().update(&mut motion, &report(None), Instant::now());
         assert_eq!(motion.turn, [0.0, 0.0]);
+    }
+
+    const MAIN: Rect = Rect {
+        origin: [0, 0],
+        size: [1920, 1280],
+    };
+    /// `MAIN` の右に並べた、背の低いディスプレイ。
+    const SIDE: Rect = Rect {
+        origin: [1920, 0],
+        size: [1440, 900],
+    };
+
+    #[test]
+    fn pointer_stops_at_the_edge() {
+        assert_eq!(keep_on_display([1820, 640], [2100, 0], &[MAIN]), [99, 0]);
+    }
+
+    #[test]
+    fn pointer_leaves_the_edge_at_once() {
+        // 押し続けた分を戻さなくても、すぐに離れられる
+        assert_eq!(keep_on_display([1919, 640], [-200, 0], &[MAIN]), [-200, 0]);
+    }
+
+    #[test]
+    fn pointer_slides_along_the_edge() {
+        assert_eq!(keep_on_display([500, 1270], [30, 30], &[MAIN]), [30, 9]);
+    }
+
+    #[test]
+    fn pointer_crosses_onto_the_next_display() {
+        assert_eq!(
+            keep_on_display([1900, 400], [50, 0], &[MAIN, SIDE]),
+            [50, 0]
+        );
+    }
+
+    #[test]
+    fn pointer_stops_beside_a_shorter_display() {
+        // 行き先は SIDE の下の、どちらのディスプレイでもない所
+        assert_eq!(
+            keep_on_display([1900, 1100], [50, 0], &[MAIN, SIDE]),
+            [19, 0]
+        );
+    }
+
+    #[test]
+    fn pointer_off_the_screen_comes_back_to_the_nearest_display() {
+        assert_eq!(
+            keep_on_display([3920, 640], [-200, 0], &[MAIN, SIDE]),
+            [-561, 0]
+        );
+    }
+
+    #[test]
+    fn pointer_moves_freely_without_displays() {
+        assert_eq!(keep_on_display([3920, 640], [100, 0], &[]), [100, 0]);
     }
 }
