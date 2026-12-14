@@ -5,6 +5,7 @@ mod motion;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use config::{Action, Buttons, Sensitivity};
+use core_graphics::display::CGDisplay;
 use enigo::{
     Axis, Coordinate,
     Direction::{Click, Press, Release},
@@ -15,8 +16,8 @@ use joycon::{
     hidapi::{BusType, DeviceInfo, HidApi, HidDevice},
 };
 use motion::{
-    GYRO_PIXELS_PER_DEGREE, MAX_INPUT_GAP, Motion, Tracker, Velocity, radial_deadzone,
-    snapped_deadzone,
+    GYRO_PIXELS_PER_DEGREE, MAX_INPUT_GAP, Motion, Rect, Tracker, Velocity, keep_on_display,
+    radial_deadzone, snapped_deadzone,
 };
 use std::{
     io::{self, Write},
@@ -450,7 +451,10 @@ fn move_cursor(
                 None => {
                     glide = None;
                     if drx != 0.0 || dry != 0.0 {
-                        let _ = enigo.move_mouse(drx as i32, dry as i32, Coordinate::Rel);
+                        let [dx, dy] = stop_at_edge(&enigo, [drx as i32, dry as i32]);
+                        if dx != 0 || dy != 0 {
+                            let _ = enigo.move_mouse(dx, dy, Coordinate::Rel);
+                        }
                     }
                 }
             }
@@ -458,6 +462,26 @@ fn move_cursor(
 
         thread::sleep(MOUSE_INTERVAL);
     }
+}
+
+/// ポインタを `delta` 動かすときに、画面の端で止まるよう実際に送る移動量。
+fn stop_at_edge(enigo: &Enigo, delta: [i32; 2]) -> [i32; 2] {
+    let (Ok((x, y)), Ok(ids)) = (enigo.location(), CGDisplay::active_displays()) else {
+        return delta;
+    };
+    let displays: Vec<Rect> = ids
+        .into_iter()
+        .map(|id| {
+            let bounds = CGDisplay::new(id).bounds();
+            Rect {
+                origin: [bounds.origin.x as i32, bounds.origin.y as i32],
+                size: [bounds.size.width as i32, bounds.size.height as i32],
+            }
+        })
+        // 一覧を取った後に外されたディスプレイは範囲が 0 になり、Rect::clamp が panic するので除く。
+        .filter(|display| display.size.iter().all(|&length| length > 0))
+        .collect();
+    keep_on_display([x, y], delta, &displays)
 }
 
 /// 現在位置からメインディスプレイの中央へ、ease-out で動かす座標列。
